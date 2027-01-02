@@ -25,6 +25,7 @@ import org.transitclock.configData.CoreConfig;
 import org.transitclock.db.structs.Location;
 import org.transitclock.db.structs.ScheduleTime;
 import org.transitclock.db.structs.TravelTimesForStopPath;
+import org.transitclock.db.structs.Trip;
 import org.transitclock.utils.Time;
 
 /**
@@ -534,7 +535,18 @@ public class TravelTimes {
 	 */
 	public int expectedTravelTimeBetweenMatches(String vehicleId,
 			Date time, SpatialMatch match1, SpatialMatch match2) {
-		int timeOfDaySecs = Core.getInstance().getTime().getSecondsIntoDay(time);
+		// Wait-stop departures are GTFS seconds, which may run past 24:00.
+		Time clock = Core.getInstance().getTime();
+		Trip trip = match1.getTrip();
+		int timeOfDaySecs;
+		if (trip.isNoSchedule() || trip.getStartTime() == null) {
+			timeOfDaySecs = clock.getSecondsIntoDay(time);
+		} else if (match1 instanceof TemporalMatch match && match.getServiceDate() != null) {
+			timeOfDaySecs = (int) clock.getElapsedServiceSeconds(match.getServiceDate(), time.getTime());
+		} else {
+			long startMillis = trip.getStartTime() * (long) Time.MS_PER_SEC;
+			timeOfDaySecs = (int) Math.floorDiv(clock.getMsecsIntoDay(time, startMillis), Time.MS_PER_SEC);
+		}
 		return expectedTravelTimeBetweenMatches(vehicleId, timeOfDaySecs, match1, match2);
 	}
 	

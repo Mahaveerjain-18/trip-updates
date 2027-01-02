@@ -141,21 +141,16 @@ public class BlocksInfo {
 		Set<String> serviceIds = new HashSet<>();
 		serviceIds.addAll(today.serviceIds());
 		
-		// If current time is just a couple of hours after midnight then need
-		// to also look at service IDs for previous day as well since a block
-		// from the previous day might still be running after midnight.
-		int secsInDayForAvlReport = time.getSecondsIntoDay(now);
-		if (secsInDayForAvlReport < 4 * Time.HOUR_IN_SECS) {
+		// Keep yesterday's service through 28:00 and look ahead from
+		// tomorrow's GTFS origin. Neither cutoff is a fixed wall-clock
+		// time on a day when the UTC offset changes.
+		if (yesterday.elapsedSecs() < 28 * Time.HOUR_IN_SECS) {
 			serviceIds.addAll(yesterday.serviceIds());
 		}
-
-		// If current time is just before midnight then need to also look at
-		// service IDs from the next day since a block might start soon after
-		// midnight.
-		if (secsInDayForAvlReport > Time.DAY_IN_SECS - allowableBeforeTimeSecs) {
+		if (tomorrow.elapsedSecs() > -allowableBeforeTimeSecs) {
 			serviceIds.addAll(tomorrow.serviceIds());
 		}
-		
+
 		// The cutoffs above select which IDs to scan. A selected ID can still
 		// match more than one service day, including trips past 24:00.
 		List<ServiceDay> candidates = List.of(today, yesterday, tomorrow);

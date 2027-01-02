@@ -2,16 +2,54 @@ package org.transitclock.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Date;
+
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.transitclock.applications.Core;
 import org.transitclock.configData.CoreConfig;
 import org.transitclock.db.structs.Location;
 import org.transitclock.db.structs.StopPath;
 import org.transitclock.db.structs.TravelTimesForStopPath;
 import org.transitclock.db.structs.Trip;
+import org.transitclock.utils.Time;
 
 public class TravelTimesTest {
+
+	@Test
+	public void waitStopUsesElapsedServiceSecondsAfterSpringForward() {
+		Date now = Date.from(Instant.parse("2026-03-08T08:15:00Z"));
+		TemporalMatch from = mock(TemporalMatch.class);
+		SpatialMatch to = mock(SpatialMatch.class);
+		Trip trip = mock(Trip.class);
+		when(trip.getStartTime()).thenReturn(27 * 3600);
+		when(from.getTrip()).thenReturn(trip);
+		Core core = mock(Core.class);
+		when(core.getTime()).thenReturn(new Time("America/New_York"));
+		TravelTimes travel = mock(TravelTimes.class);
+		when(travel.expectedTravelTimeBetweenMatches("v", now, from, to)).thenCallRealMethod();
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			// Before and after assignment, a 27:30 wait stop is 15 minutes away.
+			travel.expectedTravelTimeBetweenMatches("v", now, from, to);
+			when(from.getServiceDate()).thenReturn(LocalDate.of(2026, 3, 7));
+			travel.expectedTravelTimeBetweenMatches("v", now, from, to);
+			verify(travel, times(2))
+					.expectedTravelTimeBetweenMatches("v", 27 * 3600 + 900, from, to);
+
+			// Unscheduled loops still compare the local clock to the loop's end.
+			when(trip.isNoSchedule()).thenReturn(true);
+			travel.expectedTravelTimeBetweenMatches("v", now, from, to);
+			verify(travel).expectedTravelTimeBetweenMatches("v", 4 * 3600 + 900, from, to);
+		}
+	}
 
 	@Test
 	public void getInstance_returnsSingleton() {

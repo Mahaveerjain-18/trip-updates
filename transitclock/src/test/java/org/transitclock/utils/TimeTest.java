@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.time.Instant;
 import java.util.Date;
 import java.util.TimeZone;
 
@@ -135,6 +136,37 @@ public class TimeTest {
 		Time time = new Time("UTC");
 		long epoch = JAN_15_2024_UTC + 500L; // 00:00:00.500 UTC
 		assertEquals(500, time.getMsecsIntoDay(new Date(epoch)));
+	}
+
+	@Test
+	public void springForwardUsesTheScheduledServiceDayAcrossMidnight() {
+		Time time = new Time("America/New_York");
+		long at0415 = Instant.parse("2026-03-08T08:15:00Z").toEpochMilli();
+		// Saturday 27:15 and Sunday 04:15 are the same instant.
+		assertEquals(at0415, time.getEpochTime(27 * 3600 + 900, at0415));
+		assertEquals(at0415, time.getEpochTime(4 * 3600 + 900, at0415));
+		// Sunday's service day begins at 23:00 EST on Saturday.
+		long at2330 = Instant.parse("2026-03-08T04:30:00Z").toEpochMilli();
+		assertEquals(at2330, time.getEpochTime(1800, new Date(at2330)));
+		assertEquals(1_800_250L, time.getMsecsIntoDay(new Date(at2330 + 250), 1_800_000L));
+	}
+
+	@Test
+	public void fallBackDistinguishesTheTwoOccurrencesOf0130() {
+		Time time = new Time("America/New_York");
+		long first = Instant.parse("2025-11-02T05:30:00Z").toEpochMilli();
+		long second = Instant.parse("2025-11-02T06:30:00Z").toEpochMilli();
+		assertEquals(first, time.getEpochTime(25 * 3600 + 1800, second));
+		assertEquals(second, time.getEpochTime(90 * 60, first));
+		assertEquals(1_800_000L, time.getMsecsIntoDay(new Date(first), 1_800_000L));
+	}
+
+	@Test
+	public void getEpochTimeKeepsLongRunningBlocksOnTheSameDay() {
+		Time time = new Time("UTC");
+		long at2000 = JAN_15_2024_UTC + 20 * Time.MS_PER_HOUR;
+		assertEquals(JAN_15_2024_UTC, time.getEpochTime(0, at2000));
+		assertEquals(at2000, time.getEpochTime(20 * 3600, JAN_15_2024_UTC));
 	}
 
 	@Test

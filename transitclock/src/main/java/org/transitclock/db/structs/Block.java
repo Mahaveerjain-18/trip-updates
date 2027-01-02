@@ -448,29 +448,24 @@ public final class Block implements Serializable {
 	 * @return index of trip, or -1 if no match
 	 */
 	public int activeTripIndex(Date date, int allowableBeforeTimeSecs) {
-		// Find matching trip
-		int secondsIntoDay = 
-				Core.getInstance().getTime().getSecondsIntoDay(date);		
-		int index = activeTripIndex(secondsIntoDay);
-
-		// If match not found check a day into future and day into past
-		if (index < 0) {
-			index = activeTripIndex(secondsIntoDay + Time.SEC_PER_DAY);
-			if (index < 0)
-				index = activeTripIndex(secondsIntoDay - Time.SEC_PER_DAY);
+		for (int elapsed : candidateServiceSeconds(date)) {
+			int index = activeTripIndex(elapsed);
+			if (index >= 0)
+				return index;
 		}
 
-		// Date is not when trip is supposed to be active. But since blocks 
-		// are considered to be active allowableBeforeTimeSecs before their
-		// scheduled start time if the block is active then must be matching
-		// to the first trip, so return 0.
-		if (index < 0 && isActive(date, allowableBeforeTimeSecs, -1))
-			return 0;
-				
-		// Return result
-		return index;
+		// Within the early window, the first trip may not have started yet.
+		return isActive(date, allowableBeforeTimeSecs, -1) ? 0 : -1;
 	}
-	
+
+	private static int[] candidateServiceSeconds(Date date) {
+		long[] millis = Core.getInstance().getTime().getCandidateServiceMillis(date);
+		int[] seconds = new int[millis.length];
+		for (int i = 0; i < millis.length; i++)
+			seconds[i] = (int) Math.floorDiv(millis[i], Time.MS_PER_SEC);
+		return seconds;
+	}
+
 	/**
 	 * Returns true if the service ID for the block is for the time specified by
 	 * offset parameter. Useful for determining if the service ID for the block
@@ -680,16 +675,13 @@ public final class Block implements Serializable {
 	 *         the block
 	 */
 	public boolean isBeforeStartTime(Date date, int allowableBeforeTimeSecs) {
-		int secsInDayForAvlReport = 
-				Core.getInstance().getTime().getSecondsIntoDay(date);
-
-		return (secsInDayForAvlReport > startTime - allowableBeforeTimeSecs
-						&& secsInDayForAvlReport < startTime)
-				// also handle where date before midnight but start time is after
-				|| (secsInDayForAvlReport > startTime+Time.SEC_PER_DAY - allowableBeforeTimeSecs
-						&& secsInDayForAvlReport < startTime+Time.SEC_PER_DAY);
+		for (int elapsed : candidateServiceSeconds(date)) {
+			if (inActivityWindow(elapsed, startTime - allowableBeforeTimeSecs, startTime))
+				return true;
+		}
+		return false;
 	}
-	
+
 	/**
 	 * If the trip is active at the secsInDayForAvlReport then it is
 	 * added to the tripsThatMatchTime list. Trip is considered active
@@ -765,33 +757,12 @@ public final class Block implements Serializable {
 		// Convenience variable
 		String vehicleId = avlReport.getVehicleId();
 		
-		// Go through trips and find ones 
-		List<Trip> trips = getTrips();
-		for (Trip trip : trips) {			
-			// If time of avlReport is within reasonable time of the trip
-			// time then this trip should be returned.  
-			int secsInDayForAvlReport = 
-					Core.getInstance().getTime().getSecondsIntoDay(avlReport.getDate());
-
-			// If the trip is active then add it to the list of active trips 
-			boolean tripIsActive = 
-					addTripIfActive(vehicleId, secsInDayForAvlReport, trip, tripsThatMatchTime);
-			
-			// if trip wasn't active might be because trip actually starts before
-			// midnight so should check for that special case.
-			if (!tripIsActive)
-				tripIsActive = 
-					addTripIfActive(vehicleId, 
-							secsInDayForAvlReport - Time.SEC_PER_DAY, 
-							trip, tripsThatMatchTime);
-			
-			// if trip still wasn't active might be because trip goes past
-			// midnight so should check for that special case.
-			if (!tripIsActive)
-				tripIsActive = 
-					addTripIfActive(vehicleId, 
-							secsInDayForAvlReport + Time.SEC_PER_DAY, trip, 
-							tripsThatMatchTime);
+		int[] serviceSeconds = candidateServiceSeconds(avlReport.getDate());
+		for (Trip trip : getTrips()) {
+			for (int elapsed : serviceSeconds) {
+				if (addTripIfActive(vehicleId, elapsed, trip, tripsThatMatchTime))
+					break;
+			}
 		}
 
 		// Returns results

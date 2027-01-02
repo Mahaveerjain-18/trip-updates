@@ -41,6 +41,15 @@ public class RealTimeSchedAdhProcessor {
 
 	/********************** Member Functions **************************/
 
+	// Once a match has a service date, keep every stop on that date's
+	// schedule, including the previous trip during a layover.
+	private static long scheduledEpoch(TemporalMatch match, int seconds, long avlTime) {
+		Time time = Core.getInstance().getTime();
+		return match.getServiceDate() != null
+				? time.getEpochTimeForServiceDate(match.getServiceDate(), seconds)
+				: time.getEpochTime(seconds, avlTime);
+	}
+
 	/**
 	 * Determines the current schedule adherence for the vehicle. If vehicle at
 	 * a stop with a scheduled departure time then the schedule adherence for
@@ -76,8 +85,8 @@ public class RealTimeSchedAdhProcessor {
 			
 			if (schedTime != null && schedTime.getDepartureTime() != null) {
 				// Determine the scheduled departure time in epoch time
-				long departureEpochTime = Core.getInstance().getTime()
-						.getEpochTime(schedTime.getDepartureTime(), avlTime);
+				long departureEpochTime = scheduledEpoch(match,
+						schedTime.getDepartureTime(), avlTime.getTime());
 				
 				// Wait stops are handled specially since if before the 
 				// departure time then schedule adherence is 0. The scheduled
@@ -157,8 +166,7 @@ public class RealTimeSchedAdhProcessor {
 		
 		// Return the schedule adherence
 		long expectedTime = avlTime.getTime() + travelTimeToStopMsec;
-		long departureEpochTime = Core.getInstance().getTime()
-				.getEpochTime(scheduleTime.getTime(), avlTime);
+		long departureEpochTime = scheduledEpoch(match, scheduleTime.getTime(), avlTime.getTime());
 		TemporalDifference scheduleAdherence = 
 				new TemporalDifference(departureEpochTime - expectedTime);
 		logger.debug("For vehicleId={} vehicle not at stop returning " +
@@ -194,7 +202,7 @@ public class RealTimeSchedAdhProcessor {
 				logger.debug("vehicleId {} has no scheduled time at origin stop 0", vehicleId);
 				return null;
 			}
-			Long departureEpoch = Core.getInstance().getTime().getEpochTime(firstStopTimeSecs, avlTime);
+			long departureEpoch = scheduledEpoch(match, firstStopTimeSecs, avlTime);
 
 			// if trip has not started yet schedule difference = 0,
 			// unless previous trip is active in which case schedule difference=early
@@ -207,7 +215,7 @@ public class RealTimeSchedAdhProcessor {
 				if (tripIndex > 0 && match.getBlock() != null) {
 					Trip prevTrip = match.getBlock().getTrip(tripIndex - 1);
 					if (prevTrip != null) {
-						Long epochEndTime = Core.getInstance().getTime().getEpochTime(prevTrip.getEndTime(), avlTime);
+						long epochEndTime = scheduledEpoch(match, prevTrip.getEndTime(), avlTime);
 
 						difference = Math.min(0, avlTime - epochEndTime);
 
@@ -232,8 +240,7 @@ public class RealTimeSchedAdhProcessor {
 			if (atStop != null && atStop.getTripIndex() == match.getTripIndex()) {
 				Integer departureSecs = getScheduledTimeSecs(trip, atStop.getStopPathIndex());
 				if (departureSecs != null) {
-					Long departureEpoch = Core.getInstance().getTime()
-							.getEpochTime(departureSecs, avlTime);
+					long departureEpoch = scheduledEpoch(match, departureSecs, avlTime);
 					if (departureEpoch > avlTime) {
 						logger.debug("vehicleId {} has schedDev at stop of 0",
 								vehicleId);
@@ -299,7 +306,7 @@ public class RealTimeSchedAdhProcessor {
 		long pathTime = toStopTimeSecs - fromStopTimeSecs;
 
 		int effectiveStopTimeSec = (int) (fromStopTimeSecs + (pathTime * ratio));
-		Long effectiveScheduleTimeEpoch = Core.getInstance().getTime().getEpochTime(effectiveStopTimeSec, avlTime);
+		long effectiveScheduleTimeEpoch = scheduledEpoch(match, effectiveStopTimeSec, avlTime);
 
 		logger.debug("vehicleId {} has interpolated schedDev of {}, avlTime={}, effective={}",
 				vehicleId,

@@ -66,8 +66,8 @@ public class TemporalMatcher {
 	 * spatial match has the best temporal match. Intended to be used when first
 	 * matching a vehicle to an assignment.
 	 * 
-	 * @param for logging messages
-	 * @param date
+	 * @param vehicleId for logging messages
+	 * @param serviceMillis elapsed AVL time on each candidate service date
 	 * @param spatialMatch
 	 * @param isFirstSpatialMatch
 	 *            Set to true if this is the first of the spatial matches. This
@@ -82,7 +82,7 @@ public class TemporalMatcher {
 	 *         difference is beyond the allowable bounds.
 	 */
 	private static TemporalDifference determineHowFarOffScheduledTime(
-			String vehicleId, Date date, SpatialMatch spatialMatch,
+			String vehicleId, long[] serviceMillis, SpatialMatch spatialMatch,
 			boolean isFirstSpatialMatch) {
 
 	  // check to see if we are frequency based
@@ -109,26 +109,15 @@ public class TemporalMatcher {
 						tripStartTimeSecs, 
 						beginningOfTrip, spatialMatch);
 		
-		int msecIntoDayVehicleExpectedToBeAtMatch = 
-				tripStartTimeSecs * 1000 + travelTimeForCurrentTrip;
-				
-		// Need to convert everything to Date or to secsInDay so can do comparison
-		int avlTimeIntoDayMsec = Core.getInstance().getTime().getMsecsIntoDay(date);		
-		int earlyMsec = msecIntoDayVehicleExpectedToBeAtMatch - avlTimeIntoDayMsec;
+		long expectedMillis = tripStartTimeSecs * (long) Time.MS_PER_SEC + travelTimeForCurrentTrip;
+		// Keep the asymmetric early/late scoring for each possible service date.
+		TemporalDifference deltaFromSchedule = null;
+		for (long elapsed : serviceMillis) {
+			TemporalDifference candidate = new TemporalDifference(expectedMillis - elapsed);
+			if (candidate.betterThan(deltaFromSchedule))
+				deltaFromSchedule = candidate;
+		}
 
-		// Also check if 24 hours early late so that can work even for when 
-		// trip starts before midnight or goes after midnight.
-		TemporalDifference deltaFromSchedule = 
-				new TemporalDifference(earlyMsec);
-		TemporalDifference beforeMidnightExpectedTimeDelta = 
-				new TemporalDifference(earlyMsec - Time.MS_PER_DAY);
-		TemporalDifference afterMidnightExpectedTimeDelta = 
-				new TemporalDifference(earlyMsec + Time.MS_PER_DAY);
-		if (beforeMidnightExpectedTimeDelta.betterThan(deltaFromSchedule))
-			deltaFromSchedule = beforeMidnightExpectedTimeDelta;
-		if (afterMidnightExpectedTimeDelta.betterThan(deltaFromSchedule))
-			deltaFromSchedule = afterMidnightExpectedTimeDelta;
-			
 		// Return adherence but return null if adherence is beyond limits
 		if (deltaFromSchedule.isWithinBoundsForInitialMatching()) {
 			// Want to favor regular matches over layovers when can
@@ -535,6 +524,10 @@ public class TemporalMatcher {
       return new TemporalMatch(spatialMatches.get(0), new TemporalDifference(0));
     }
 		
+		if (spatialMatches.isEmpty())
+			return null;
+		long[] serviceMillis = Core.getInstance().getTime()
+				.getCandidateServiceMillis(avlReport.getDate());
 		for (int i=0; i<spatialMatches.size(); ++i) {	
 			SpatialMatch spatialMatch = spatialMatches.get(i);
 			
@@ -544,7 +537,7 @@ public class TemporalMatcher {
 			boolean isFirstSpatialMatch = i==0;
 			TemporalDifference differenceFromExpectedTime = 
 					determineHowFarOffScheduledTime(avlReport.getVehicleId(), 
-							avlReport.getDate(), spatialMatch, isFirstSpatialMatch);			
+							serviceMillis, spatialMatch, isFirstSpatialMatch);
 			
 			// If this is the best differenceFromExpectedTime so far then use it.
 			if (differenceFromExpectedTime != null && 
@@ -584,7 +577,7 @@ public class TemporalMatcher {
 	 */
 	private static boolean canDeadheadToBeginningOfTripInTime(
 			AvlReport avlReport, Trip trip) {
-		long tripStartTimeMsecs = trip.getStartTime() * 1000;
+		long tripStartTimeMsecs = trip.getStartTime() * (long) Time.MS_PER_SEC;
 		long msecsIntoDay = 
 				Core.getInstance().getTime().getMsecsIntoDay(avlReport.getDate(), 
 						tripStartTimeMsecs);

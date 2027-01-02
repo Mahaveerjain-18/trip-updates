@@ -2,11 +2,14 @@ package org.transitclock.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -66,6 +69,25 @@ public class RealTimeSchedAdhProcessorTest {
 			assertThat(result).isNotNull();
 			assertThat(result.getTemporalDifference())
 					.isEqualTo((int) (departureEpoch - AVL_EPOCH));
+		}
+	}
+
+	@Test
+	public void generatePrefersKnownServiceDateOverMidnightRollover() {
+		// Saturday 23:50 EST to Sunday 03:55 EDT is 3h05 late. Sunday's
+		// 23:50 is only 19h55 ahead, inside the 20-hour rollover threshold.
+		VehicleState state = predictableState();
+		Date now = Date.from(Instant.parse("2026-03-08T07:55:00Z"));
+		when(state.getAvlReport().getDate()).thenReturn(now);
+		when(state.getMatch().getServiceDate()).thenReturn(LocalDate.of(2026, 3, 7));
+		VehicleAtStopInfo stop = mock(VehicleAtStopInfo.class);
+		when(stop.getScheduleTime()).thenReturn(new ScheduleTime(null, 23 * 3600 + 50 * 60));
+		when(state.getMatch().getAtStop()).thenReturn(stop);
+		Core core = mock(Core.class);
+		when(core.getTime()).thenReturn(new Time("America/New_York"));
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			assertThat(RealTimeSchedAdhProcessor.generate(state).early()).isEqualTo(-185 * Time.MS_PER_MIN);
 		}
 	}
 
@@ -285,7 +307,7 @@ public class RealTimeSchedAdhProcessorTest {
 	private static MockedStatic<Core> stubCoreWithEpochTime(int scheduledSecs,
 			long returnedEpoch) {
 		Time time = mock(Time.class);
-		when(time.getEpochTime(eq(scheduledSecs), any(Date.class))).thenReturn(returnedEpoch);
+		when(time.getEpochTime(eq(scheduledSecs), anyLong())).thenReturn(returnedEpoch);
 
 		Core core = mock(Core.class);
 		when(core.getTime()).thenReturn(time);

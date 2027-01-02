@@ -329,68 +329,39 @@ public class Time {
 	}
 
 	/**
-	 * Converts secondsIntoDay into an epoch time.
-	 * 
-	 * @param secondsIntoDay
-	 *            To be converted into epoch time
-	 * @param referenceDate
-	 *            The approximate epoch time so that can handle times before and
-	 *            after midnight.
-	 * @return epoch time
+	 * Elapsed milliseconds on the local date, previous date and next date,
+	 * in that order. Their GTFS origins can be 23 or 25 hours apart.
+	 * Compute these once per fix before comparing candidate trips.
+	 */
+	public long[] getCandidateServiceMillis(Date fix) {
+		LocalDate date = getLocalDate(fix);
+		long now = fix.getTime();
+		return new long[] {
+				now - getEpochTimeForServiceDate(date, 0),
+				now - getEpochTimeForServiceDate(date.minusDays(1), 0),
+				now - getEpochTimeForServiceDate(date.plusDays(1), 0)
+		};
+	}
+
+	/**
+	 * Converts a GTFS schedule time to epoch milliseconds when only an
+	 * approximate reference time is available. A time such as 25:30
+	 * belongs to the preceding service date, even during a DST transition.
 	 */
 	public long getEpochTime(int secondsIntoDay, Date referenceDate) {
-		// Need to sync the calendar since reusing it.
-		synchronized (calendar) {
-			// Determine seconds, minutes, and hours
-			int seconds = secondsIntoDay % 60;
-			int minutesIntoDay = secondsIntoDay / 60;
-			int minutes = minutesIntoDay % 60;
-			int hoursIntoDay = minutesIntoDay / 60;
-			int hours = hoursIntoDay % 24;
-			
-			// Set the calendar to use the reference time so that get the
-			// proper date.
-			calendar.setTime(referenceDate);
-			
-			// Set the seconds, minutes, and hours so that the calendar has
-			// the proper time. Need to also set milliseconds because otherwise
-			// would use milliseconds from the referenceDate.
-			calendar.set(Calendar.MILLISECOND, 0);
-			calendar.set(Calendar.SECOND, seconds);
-			calendar.set(Calendar.MINUTE, minutes);
-			calendar.set(Calendar.HOUR_OF_DAY, hours);
-			
-			// Get the epoch time
-			long epochTime = calendar.getTimeInMillis();
-			
-			// Need to make sure that didn't have a problem around midnight. 
-			// For example, a vehicle is supposed to depart a layover at 
-			// 00:05:00 right after midnight but the AVL time might be for
-			// 23:57:13, which is actually for the previous day. If would
-			// simply set the hours, minutes and seconds then would wrongly
-			// get an epoch time for the previous day. Could have the same
-			// problem if the AVL time is right after midnight but the 
-			// secondsIntoDay is just before midnight. Therefore if the 
-			// resulting epoch time is too far away then adjust the epoch
-			// time by plus or minus day. Note: originally used 12 hours
-			// instead of 20 hours but that caused problems when trying to 
-			// determine if a block is active because it might have started
-			// more than 12 hours ago. By using 20 hours we are much more likely
-			// to get the correct day because will only correct if really far 
-			// off.
-			if (epochTime > referenceDate.getTime() + 20 * MS_PER_HOUR) {
-				// subtract a day
-				epochTime -= MS_PER_DAY;
-			} else if (epochTime < referenceDate.getTime() - 20 * MS_PER_HOUR) {
-				// add a day
-				epochTime += MS_PER_DAY;
-			}
-			
-			// Get the results
-			return epochTime;
-		}
+		LocalDate serviceDate = getLocalDate(referenceDate).minusDays(secondsIntoDay / SEC_PER_DAY);
+		long epochTime = getEpochTimeForServiceDate(serviceDate, secondsIntoDay);
+
+		// Keep the 20-hour rollover threshold for long-running blocks. Move
+		// by calendar date so the new origin uses that day's offset at noon.
+		long delta = epochTime - referenceDate.getTime();
+		if (delta > 20 * MS_PER_HOUR)
+			return getEpochTimeForServiceDate(serviceDate.minusDays(1), secondsIntoDay);
+		if (delta < -20 * MS_PER_HOUR)
+			return getEpochTimeForServiceDate(serviceDate.plusDays(1), secondsIntoDay);
+		return epochTime;
 	}
-	
+
 	/**
 	 * Converts secondsIntoDay into an epoch time.
 	 * 
@@ -406,34 +377,21 @@ public class Time {
 	}
 	
 	/**
-	 * Returns time of day in msecs. But uses reference time to determine
-	 * if interested in a time before midnight (a negative value) or a
-	 * time past midnight (greater than 24 hours). This way when looking
-	 * at schedule adherence and such it is much easier to deal with
-	 * situations where have blocks that span midnight. Only need to
-	 * get the time and do schedule adherence comparison once.
-	 * 
-	 * @param epochTime
-	 * @param referenceTimeIntoDayMsecs
-	 * @return
+	 * Returns elapsed GTFS milliseconds on the candidate service date
+	 * closest to the supplied schedule time, for example a trip start.
 	 */
 	public long getMsecsIntoDay(Date epochTime, long referenceTimeIntoDayMsecs) {
-		int timeIntoDay = getMsecsIntoDay(epochTime);
-		long delta = Math.abs(referenceTimeIntoDayMsecs - timeIntoDay);
-		
-		long deltaForBeforeMidnight = 
-				Math.abs(referenceTimeIntoDayMsecs - (timeIntoDay - Time.MS_PER_DAY));
-		if (deltaForBeforeMidnight < delta)
-			return timeIntoDay - (int)Time.MS_PER_DAY;
-		
-		long deltaForAfterMidnight = 
-				Math.abs(referenceTimeIntoDayMsecs - (timeIntoDay + Time.MS_PER_DAY));
-		if (deltaForAfterMidnight < delta)
-			return timeIntoDay + (int)Time.MS_PER_DAY;
-		
-		return timeIntoDay;
+		long[] candidates = getCandidateServiceMillis(epochTime);
+		long closest = candidates[0];
+		for (int i = 1; i < candidates.length; i++) {
+			long elapsed = candidates[i];
+			if (Math.abs(referenceTimeIntoDayMsecs - elapsed)
+					< Math.abs(referenceTimeIntoDayMsecs - closest))
+				closest = elapsed;
+		}
+		return closest;
 	}
-	
+
 	/**
 	 * Parses the dateStr into a Date using the timezone for this Time object.
 	 * @param dateStr

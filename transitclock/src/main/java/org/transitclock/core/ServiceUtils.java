@@ -16,6 +16,7 @@
  */
 package org.transitclock.core;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
@@ -276,54 +277,35 @@ public class ServiceUtils {
 	}
 	
 	/**
-	 * Determines list of current service IDs for the specified time. If it is
-	 * before the java property minutesIntoMorningToIncludePreviousServiceIds
-	 * then the service IDs for the previous day will also be included. This way
-	 * will get the proper service IDs even for blocks that started the previous
-	 * day. Important for late night service. These service IDs designate which
-	 * block assignments are currently active.
-	 * <p>
-	 * Uses already read in calendars, but does a good number of calculations so
-	 * still a bit expensive.
-	 * 
-	 * @param epochTime
-	 *            The current time that determining service IDs for
-	 * @return List of service IDs that are active for the specified time,
-	 *         includes ones for previous day if epochTime specifies it is early
-	 *         in the morning.
+	 * Returns IDs for the local calendar day and adjacent GTFS service
+	 * days that overlap it. The configured minutes into the morning extend
+	 * yesterday's service past 24:00 on its own schedule.
 	 */
 	public Collection<String> getServiceIds(Date epochTime) {
 		List<String> serviceIdsForDay = getServiceIdsForDay(epochTime);
 		Time time = Core.getInstance().getTime();
-		if (time.getSecondsIntoDay(epochTime) > minutesIntoMorningToIncludePreviousServiceIds
-				.getValue() * Time.MIN_IN_SECS)
+		LocalDate today = time.getLocalDate(epochTime);
+		LocalDate yesterday = today.minusDays(1);
+		LocalDate tomorrow = today.plusDays(1);
+		// The previous service can run past 24:00. At spring-forward,
+		// tomorrow's GTFS origin can also fall before local midnight.
+		long previousCutoff = Time.SEC_PER_DAY
+				+ (long) minutesIntoMorningToIncludePreviousServiceIds.getValue() * Time.MIN_IN_SECS;
+		boolean includePrevious = time.getElapsedServiceSeconds(yesterday, epochTime.getTime())
+				<= previousCutoff;
+		boolean includeNext = time.getElapsedServiceSeconds(tomorrow, epochTime.getTime()) >= 0;
+		if (!includePrevious && !includeNext)
 			return serviceIdsForDay;
 
-		List<String> serviceIdsForPreviousDay =
-				getServiceIdsForDay(epochTime.getTime() - 1 * Time.DAY_IN_MSECS);
-
-		Set<String> set = new HashSet<String>(serviceIdsForDay);
-		set.addAll(serviceIdsForPreviousDay);
+		Set<String> set = new HashSet<>(serviceIdsForDay);
+		if (includePrevious)
+			set.addAll(getServiceIdsForDay(time.getStartOfDay(yesterday)));
+		if (includeNext)
+			set.addAll(getServiceIdsForDay(time.getStartOfDay(tomorrow)));
 		return set;
 	}
 	
-	/**
-	 * Determines list of current service IDs for the specified time. If it is
-	 * before the java property minutesIntoMorningToIncludePreviousServiceIds
-	 * then the service IDs for the previous day will also be included. This way
-	 * will get the proper service IDs even for blocks that started the previous
-	 * day. Important for late night service. These service IDs designate which
-	 * block assignments are currently active.
-	 * <p>
-	 * Uses already read in calendars, but does a good number of calculations so
-	 * still a bit expensive.
-	 * 
-	 * @param epochTime
-	 *            The current time that determining service IDs for
-	 * @return List of service IDs that are active for the specified time,
-	 *         includes ones for previous day if epochTime specifies it is early
-	 *         in the morning.
-	 */
+	/** See {@link #getServiceIds(Date)}. */
 	public Collection<String> getServiceIds(long epochTime) {
 		return getServiceIds(new Date(epochTime));
 	}

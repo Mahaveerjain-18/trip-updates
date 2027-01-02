@@ -491,6 +491,101 @@ public class ServiceDateTrackingTest {
 	}
 
 	@Test
+	public void routeAssignmentsLookUpAdjacentCalendarsInServiceTime() {
+		Time time = new Time("America/New_York");
+		Core core = mockCore(time, "sun", LocalDate.of(2026, 3, 8));
+		ServiceUtils services = core.getServiceUtils();
+		when(services.getServiceIds(any(Date.class))).thenCallRealMethod();
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			// Sunday starts at 23:00 EST on Saturday. On Monday at 00:15 EDT,
+			// subtracting 24 hours would skip Sunday entirely.
+			assertThat(services.getServiceIds(nyDate(2026, 3, 7, 22, 59))).isEmpty();
+			assertThat(services.getServiceIds(nyDate(2026, 3, 7, 23, 30))).containsExactly("sun");
+			assertThat(services.getServiceIds(nyDate(2026, 3, 9, 0, 15))).containsExactly("sun");
+			assertThat(services.getServiceIds(nyDate(2026, 3, 9, 4, 1))).isEmpty();
+		}
+	}
+
+	@Test
+	public void springForwardKeepsPreviousServiceThroughItsOvernightWindow() {
+		// At 04:15 EDT it is still only 27:15 on Saturday's schedule.
+		Date now = Date.from(Instant.parse("2026-03-08T08:15:00Z"));
+		Core core = mockCore(new Time("America/New_York"), "sat", LocalDate.of(2026, 3, 7));
+		Trip trip = TransitFixtures.tripWithStops("late", "R1", List.of(
+				TransitFixtures.departOnly(27 * 3600), TransitFixtures.arriveOnly(28 * 3600)));
+		Block block = TransitFixtures.blockOf("overnight", "sat", trip);
+		when(core.getDbConfig().getBlocks("sat")).thenReturn(List.of(block));
+		when(core.getSystemTime()).thenReturn(now.getTime());
+		AvlReport report = mock(AvlReport.class);
+		when(report.getDate()).thenReturn(now);
+
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			assertThat(block.isActive(now)).isTrue();
+			when(core.getServiceUtils().getServiceIds(now)).thenCallRealMethod();
+			assertThat(core.getServiceUtils().getServiceIds(now)).containsExactly("sat");
+			assertThat(BlocksInfo.getCurrentlyActiveBlocks(null, null, 0, -1)).containsExactly(block);
+			assertThat(block.getTripsCurrentlyActive(report)).containsExactly(trip);
+			assertThat(block.activeTripIndex(now, 0)).isZero();
+		}
+	}
+
+	@Test
+	public void springForwardFindsSundayServiceBeforeLocalMidnight() {
+		Core core = mockCore(new Time("America/New_York"), "sun", LocalDate.of(2026, 3, 8));
+		// Sunday 00:30 in service time is Saturday 23:30 EST.
+		when(core.getSystemTime()).thenReturn(Instant.parse("2026-03-08T04:30:00Z").toEpochMilli());
+		Block block = new Block(1, "early", "sun", 0, 3600, List.of());
+		when(core.getDbConfig().getBlocks("sun")).thenReturn(List.of(block));
+
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			assertThat(BlocksInfo.getCurrentlyActiveBlocks(null, null, 0, -1)).containsExactly(block);
+		}
+	}
+
+	@Test
+	public void fallBackMatchesTheFirst0130ToSaturday2530() {
+		assertOvernightMatch(25 * 3600 + 1800, "2025-11-02T05:30:00.250Z");
+	}
+
+	@Test
+	public void fallBackMatchesTheSecond0130ToSaturday2630() {
+		assertOvernightMatch(26 * 3600 + 1800, "2025-11-02T06:30:00.250Z");
+	}
+
+	private static void assertOvernightMatch(int start, String instant) {
+		Date now = Date.from(Instant.parse(instant));
+		Core core = mockCore(new Time("America/New_York"), "sat", LocalDate.of(2025, 11, 1));
+		StopPath stop = mockStopPath(new VectorWithHeading(
+				new Location(38.9, -77.0), new Location(38.9, -76.998)));
+		Trip trip = mockMatchedTrip("late", start, start + 1800, stop, stop);
+		Block block = TransitFixtures.blockOf("overnight", "sat", trip);
+		AvlReport report = mock(AvlReport.class);
+		when(report.getDate()).thenReturn(now);
+		SpatialMatch spatial = new SpatialMatch(now.getTime(), block, 0, 0, 0, 0.0, 0.0);
+
+		try (MockedStatic<Core> coreMock = mockStatic(Core.class);
+				MockedStatic<TravelTimes> travelMock = mockStatic(TravelTimes.class)) {
+			coreMock.when(Core::getInstance).thenReturn(core);
+			TravelTimes travel = mock(TravelTimes.class);
+			travelMock.when(TravelTimes::getInstance).thenReturn(travel);
+			TemporalMatch match = TemporalMatcher.getInstance()
+					.getBestTemporalMatchComparedToSchedule(report, List.of(spatial));
+			assertThat(match).isNotNull();
+			assertThat(match.getTemporalDifference().early()).isEqualTo(-250);
+
+			VehicleState state = mock(VehicleState.class);
+			when(state.getMatch()).thenReturn(match);
+			when(trip.getNumberStopPaths()).thenReturn(2);
+			when(trip.getScheduleTime(0)).thenReturn(TransitFixtures.departOnly(start));
+			assertThat(RealTimeSchedAdhProcessor.generateEffectiveScheduleDifference(state).early())
+					.isEqualTo(250);
+		}
+	}
+
+	@Test
 	public void blocksInfoGetCurrentlyActiveBlocks_springForwardPreviousDayLookupUsesCalendarDateNot24hShift() {
 		// 2026-03-08 is spring-forward in America/New_York (02:00 EST -> 03:00 EDT).
 		// At 2026-03-09 00:15 EDT (2026-03-09T04:15:00Z):
